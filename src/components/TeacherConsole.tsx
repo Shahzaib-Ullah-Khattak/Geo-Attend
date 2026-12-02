@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AcademicSection,
   AttendanceRecord,
   AttendanceSession,
   CourseAssignment,
@@ -60,10 +61,12 @@ export function TeacherConsole({
   onSessionUpdated,
 }: TeacherConsoleProps) {
 
-  // Assignments
+  // Assignments & Sections
   const [assignments, setAssignments] = useState<CourseAssignment[]>([]);
+  const [sections, setSections] = useState<AcademicSection[]>([]);
   const [loadingAssignments, setLoadingAssignments] = useState(false);
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
+  const [selectedSection, setSelectedSection] = useState('');
 
   // Create session form
   const [durationMinutes, setDurationMinutes] = useState(15);
@@ -103,11 +106,13 @@ export function TeacherConsole({
     [sessions, selectedSessionId]
   );
 
-  // Fetch teacher's assigned courses ONLY
+  // Fetch teacher's assigned courses & available sections
   useEffect(() => {
     if (!teacherToken) {
       setAssignments([]);
+      setSections([]);
       setSelectedAssignmentId('');
+      setSelectedSection('');
       return;
     }
     setLoadingAssignments(true);
@@ -121,21 +126,45 @@ export function TeacherConsole({
         }
         return res.ok ? res.json() : Promise.reject();
       })
-      .then((data: { assignments: CourseAssignment[] }) => {
+      .then((data: { assignments: CourseAssignment[]; sections?: AcademicSection[] }) => {
         setAssignments(data.assignments);
+        setSections(Array.isArray(data.sections) ? data.sections : []);
         if (data.assignments.length > 0) {
-          setSelectedAssignmentId((prev) =>
-            data.assignments.some((a) => a.id === prev) ? prev : data.assignments[0].id
-          );
+          const initialAssignment =
+            data.assignments.find((a) => a.id === selectedAssignmentId) || data.assignments[0];
+          setSelectedAssignmentId(initialAssignment.id);
+          setSelectedSection((prev) => prev || initialAssignment.section);
         } else {
           setSelectedAssignmentId('');
+          setSelectedSection('');
         }
       })
       .catch(() => {
         setAssignments([]);
+        setSections([]);
       })
       .finally(() => setLoadingAssignments(false));
   }, [teacherToken, onTeacherSignOut]);
+
+  const sectionOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const s of sections) {
+      const name = s.name.trim();
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        list.push(name);
+      }
+    }
+    for (const a of assignments) {
+      const name = (a.section || '').trim();
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        list.push(name);
+      }
+    }
+    return list;
+  }, [sections, assignments]);
 
   // Countdown tick
   useEffect(() => {
@@ -249,6 +278,7 @@ export function TeacherConsole({
         },
         body: JSON.stringify({
           assignmentId: selectedAssignmentId,
+          section: selectedSection.trim(),
           anchorLat: location.lat,
           anchorLng: location.lng,
           anchorAccuracyMeters: location.accuracy,
@@ -501,7 +531,10 @@ export function TeacherConsole({
                       <button
                         key={a.id}
                         type="button"
-                        onClick={() => setSelectedAssignmentId(a.id)}
+                        onClick={() => {
+                          setSelectedAssignmentId(a.id);
+                          setSelectedSection(a.section);
+                        }}
                         className={`w-full text-start p-3 rounded-lg border transition-colors cursor-pointer ${
                           selected
                             ? 'border-emerald-600 bg-emerald-50/60'
@@ -526,22 +559,47 @@ export function TeacherConsole({
               )}
             </div>
 
-            {/* Duration + Rotating Anti-Proxy Option */}
+            {/* Section Selection + Duration + Rotating Anti-Proxy Option */}
             <div className="space-y-3 pt-1">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  {t.durationLabel}
-                </label>
-                <select
-                  value={durationMinutes}
-                  onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                >
-                  <option value={10}>{t.duration10}</option>
-                  <option value={15}>{t.duration15}</option>
-                  <option value={30}>{t.duration30}</option>
-                  <option value={60}>{t.duration60}</option>
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    {t.sessionSectionLabel}
+                  </label>
+                  <select
+                    required
+                    value={selectedSection}
+                    onChange={(e) => setSelectedSection(e.target.value)}
+                    disabled={assignments.length === 0}
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
+                  >
+                    {sectionOptions.length === 0 && (
+                      <option value="">{t.selectSectionPlaceholder}</option>
+                    )}
+                    {sectionOptions.map((secName) => (
+                      <option key={secName} value={secName}>
+                        {secName}
+                      </option>
+                    ))}
+                    <option value="All Sections">{t.allSectionsOption}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    {t.durationLabel}
+                  </label>
+                  <select
+                    value={durationMinutes}
+                    onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                  >
+                    <option value={10}>{t.duration10}</option>
+                    <option value={15}>{t.duration15}</option>
+                    <option value={30}>{t.duration30}</option>
+                    <option value={60}>{t.duration60}</option>
+                  </select>
+                </div>
               </div>
 
               <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/60 cursor-pointer">

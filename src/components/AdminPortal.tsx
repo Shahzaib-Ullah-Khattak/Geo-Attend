@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   BookOpen,
   Building2,
   CheckCircle2,
   ClipboardList,
   Clock,
   GraduationCap,
-  KeyRound,
   Layers,
   LogOut,
-  MailCheck,
   Plus,
   Search,
   ShieldAlert,
@@ -106,18 +103,13 @@ export function AdminPortal({
   const [creatingCourse, setCreatingCourse] = useState(false);
   const [filterCourseDept, setFilterCourseDept] = useState('all');
 
-  // Add Teacher (Pre-register with @iba-suk.edu.pk + OTP + Department Dropdown)
+  // Add Teacher (Pre-register with @iba-suk.edu.pk + Department Dropdown)
   const [teacherName, setTeacherName] = useState('');
   const [teacherEmail, setTeacherEmail] = useState('');
   const [teacherDepartment, setTeacherDepartment] = useState('');
   const [teacherError, setTeacherError] = useState<string | null>(null);
   const [teacherSuccess, setTeacherSuccess] = useState<string | null>(null);
   const [creatingTeacher, setCreatingTeacher] = useState(false);
-  const [teacherOtpChallenge, setTeacherOtpChallenge] = useState<{
-    challengeId: string;
-    email: string;
-  } | null>(null);
-  const [teacherOtpInput, setTeacherOtpInput] = useState('');
   const [filterTeacherDept, setFilterTeacherDept] = useState('all');
 
   // Assign Teacher to Course Dropdown (filtered by Department!) + Semester + Section
@@ -130,7 +122,7 @@ export function AdminPortal({
   const [assignSuccess, setAssignSuccess] = useState<string | null>(null);
   const [creatingAssign, setCreatingAssign] = useState(false);
 
-  // Register Student (CMS 023-XX-XXXX + @iba-suk.edu.pk + OTP)
+  // Register Student (CMS 023-XX-XXXX + @iba-suk.edu.pk)
   const [cmsId, setCmsId] = useState('');
   const [studentName, setStudentName] = useState('');
   const [studentEmail, setStudentEmail] = useState('');
@@ -140,11 +132,6 @@ export function AdminPortal({
   const [studentError, setStudentError] = useState<string | null>(null);
   const [studentSuccess, setStudentSuccess] = useState<string | null>(null);
   const [creatingStudent, setCreatingStudent] = useState(false);
-  const [studentOtpChallenge, setStudentOtpChallenge] = useState<{
-    challengeId: string;
-    email: string;
-  } | null>(null);
-  const [studentOtpInput, setStudentOtpInput] = useState('');
 
   // Student filters
   const [filterSemester, setFilterSemester] = useState('all');
@@ -157,18 +144,13 @@ export function AdminPortal({
   const [editSemester, setEditSemester] = useState('');
   const [editSection, setEditSection] = useState('');
 
-  // Add New Admin (with OTP) & Self-Deactivate
+  // Add New Admin & Self-Deactivate
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPasskey, setNewAdminPasskey] = useState('');
   const [newAdminError, setNewAdminError] = useState<string | null>(null);
   const [newAdminSuccess, setNewAdminSuccess] = useState<string | null>(null);
   const [creatingAdmin, setCreatingAdmin] = useState(false);
-  const [newAdminOtpChallenge, setNewAdminOtpChallenge] = useState<{
-    challengeId: string;
-    email: string;
-  } | null>(null);
-  const [newAdminOtpInput, setNewAdminOtpInput] = useState('');
 
   const [showRetireConfirm, setShowRetireConfirm] = useState(false);
   const [retireError, setRetireError] = useState<string | null>(null);
@@ -509,8 +491,9 @@ export function AdminPortal({
     }
   };
 
-  // --- Teacher OTP Handlers ---
-  const sendTeacherOtp = async () => {
+  // --- Teacher Registration Handler ---
+  const handleCreateTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
     setTeacherError(null);
     setTeacherSuccess(null);
     const emailTrimmed = teacherEmail.trim().toLowerCase();
@@ -525,7 +508,7 @@ export function AdminPortal({
 
     setCreatingTeacher(true);
     try {
-      const res = await fetch('/api/admin/teachers/request-otp', {
+      const res = await fetch('/api/admin/teachers', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -540,74 +523,21 @@ export function AdminPortal({
         }),
       });
       const { data, errorText } = await parseJsonSafe<{
-        challengeId?: string;
-        email?: string;
-        error?: string;
-      }>(res);
-      if (errorText || !res.ok || !data?.challengeId) {
-        setTeacherError(errorText || data?.error || 'Could not send teacher verification OTP.');
-        return;
-      }
-      setTeacherOtpInput('');
-      setTeacherOtpChallenge({
-        challengeId: data.challengeId,
-        email: data.email || emailTrimmed,
-      });
-    } catch {
-      setTeacherError('Network error while sending teacher verification OTP.');
-    } finally {
-      setCreatingTeacher(false);
-    }
-  };
-
-  const handleCreateTeacher = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await sendTeacherOtp();
-  };
-
-  const handleVerifyTeacherOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!teacherOtpChallenge) return;
-    setTeacherError(null);
-    const code = teacherOtpInput.trim();
-    if (!/^\d{6}$/.test(code)) {
-      setTeacherError('Please enter the 6-digit OTP code sent to the teacher email.');
-      return;
-    }
-
-    setCreatingTeacher(true);
-    try {
-      const res = await fetch('/api/admin/teachers/verify-otp', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          challengeId: teacherOtpChallenge.challengeId,
-          otp: code,
-        }),
-      });
-      const { data, errorText } = await parseJsonSafe<{
         teacher?: TeacherAccount;
         error?: string;
       }>(res);
       if (errorText || !res.ok || !data?.teacher) {
-        setTeacherError(errorText || data?.error || 'Could not verify OTP.');
+        setTeacherError(errorText || data?.error || 'Could not add teacher.');
         return;
       }
       setTeacherName('');
       setTeacherEmail('');
-      setTeacherOtpInput('');
-      setTeacherOtpChallenge(null);
       setTeacherSuccess(t.otpVerifiedAddedNotice);
       setTeachers((prev) => [data.teacher!, ...prev]);
       setAssignDepartment(data.teacher.department);
       setSelectedTeacherId(data.teacher.id);
     } catch {
-      setTeacherError('Network error while verifying teacher OTP.');
+      setTeacherError('Network error while adding teacher.');
     } finally {
       setCreatingTeacher(false);
     }
@@ -676,8 +606,9 @@ export function AdminPortal({
     }
   };
 
-  // --- Student OTP Handlers ---
-  const sendStudentOtp = async () => {
+  // --- Student Registration Handler ---
+  const handleCreateStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
     setStudentError(null);
     setStudentSuccess(null);
 
@@ -693,7 +624,7 @@ export function AdminPortal({
 
     setCreatingStudent(true);
     try {
-      const res = await fetch('/api/admin/students/request-otp', {
+      const res = await fetch('/api/admin/students', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -711,73 +642,20 @@ export function AdminPortal({
         }),
       });
       const { data, errorText } = await parseJsonSafe<{
-        challengeId?: string;
-        email?: string;
-        error?: string;
-      }>(res);
-      if (errorText || !res.ok || !data?.challengeId) {
-        setStudentError(errorText || data?.error || 'Could not send student verification OTP.');
-        return;
-      }
-      setStudentOtpInput('');
-      setStudentOtpChallenge({
-        challengeId: data.challengeId,
-        email: data.email || emailTrimmed,
-      });
-    } catch {
-      setStudentError('Network error while sending student verification OTP.');
-    } finally {
-      setCreatingStudent(false);
-    }
-  };
-
-  const handleCreateStudent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await sendStudentOtp();
-  };
-
-  const handleVerifyStudentOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!studentOtpChallenge) return;
-    setStudentError(null);
-    const code = studentOtpInput.trim();
-    if (!/^\d{6}$/.test(code)) {
-      setStudentError('Please enter the 6-digit OTP code sent to the student email.');
-      return;
-    }
-
-    setCreatingStudent(true);
-    try {
-      const res = await fetch('/api/admin/students/verify-otp', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          challengeId: studentOtpChallenge.challengeId,
-          otp: code,
-        }),
-      });
-      const { data, errorText } = await parseJsonSafe<{
         student?: StudentAccount;
         error?: string;
       }>(res);
       if (errorText || !res.ok || !data?.student) {
-        setStudentError(errorText || data?.error || 'Could not verify student OTP.');
+        setStudentError(errorText || data?.error || 'Could not register student.');
         return;
       }
       setCmsId('');
       setStudentName('');
       setStudentEmail('');
-      setStudentOtpInput('');
-      setStudentOtpChallenge(null);
       setStudentSuccess(t.otpVerifiedAddedNotice);
       setStudents((prev) => [data.student!, ...prev]);
     } catch {
-      setStudentError('Network error while verifying student OTP.');
+      setStudentError('Network error while registering student.');
     } finally {
       setCreatingStudent(false);
     }
@@ -814,8 +692,9 @@ export function AdminPortal({
     }
   };
 
-  // --- Admin OTP Handlers ---
-  const sendNewAdminOtp = async () => {
+  // --- Add Admin Handler ---
+  const handleAddAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setNewAdminError(null);
     setNewAdminSuccess(null);
     const emailTrimmed = newAdminEmail.trim().toLowerCase();
@@ -826,7 +705,7 @@ export function AdminPortal({
 
     setCreatingAdmin(true);
     try {
-      const res = await fetch('/api/admin/admins/request-otp', {
+      const res = await fetch('/api/admin/admins', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -841,73 +720,20 @@ export function AdminPortal({
         }),
       });
       const { data, errorText } = await parseJsonSafe<{
-        challengeId?: string;
-        email?: string;
-        error?: string;
-      }>(res);
-      if (errorText || !res.ok || !data?.challengeId) {
-        setNewAdminError(errorText || data?.error || 'Could not send admin verification OTP.');
-        return;
-      }
-      setNewAdminOtpInput('');
-      setNewAdminOtpChallenge({
-        challengeId: data.challengeId,
-        email: data.email || emailTrimmed,
-      });
-    } catch {
-      setNewAdminError('Network error while sending admin verification OTP.');
-    } finally {
-      setCreatingAdmin(false);
-    }
-  };
-
-  const handleAddAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await sendNewAdminOtp();
-  };
-
-  const handleVerifyNewAdminOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newAdminOtpChallenge) return;
-    setNewAdminError(null);
-    const code = newAdminOtpInput.trim();
-    if (!/^\d{6}$/.test(code)) {
-      setNewAdminError('Please enter the 6-digit OTP code sent to the admin email.');
-      return;
-    }
-
-    setCreatingAdmin(true);
-    try {
-      const res = await fetch('/api/admin/admins/verify-otp', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          challengeId: newAdminOtpChallenge.challengeId,
-          otp: code,
-        }),
-      });
-      const { data, errorText } = await parseJsonSafe<{
         admin?: AdminAccount;
         error?: string;
       }>(res);
       if (errorText || !res.ok || !data?.admin) {
-        setNewAdminError(errorText || data?.error || 'Could not verify admin OTP.');
+        setNewAdminError(errorText || data?.error || 'Could not add admin.');
         return;
       }
       setNewAdminName('');
       setNewAdminEmail('');
       setNewAdminPasskey('');
-      setNewAdminOtpInput('');
-      setNewAdminOtpChallenge(null);
       setNewAdminSuccess(t.otpVerifiedAddedNotice);
       setAdmins((prev) => [data.admin!, ...prev]);
     } catch {
-      setNewAdminError('Network error while verifying admin OTP.');
+      setNewAdminError('Network error while adding admin.');
     } finally {
       setCreatingAdmin(false);
     }
@@ -1565,177 +1391,94 @@ export function AdminPortal({
           {activeSection === 'teachers' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
               <div className="xl:col-span-5">
-                {teacherOtpChallenge ? (
-                  <form
-                    onSubmit={handleVerifyTeacherOtp}
-                    className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-                  >
-                    <div className="flex items-center gap-2 text-slate-900">
-                      <UserPlus className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <h3 className="text-base font-semibold">{t.addTeacherTitle}</h3>
-                    </div>
+                <form
+                  onSubmit={handleCreateTeacher}
+                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                >
+                  <div className="flex items-center gap-2 text-slate-900">
+                    <UserPlus className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <h3 className="text-base font-semibold">{t.addTeacherTitle}</h3>
+                  </div>
 
-                    <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 space-y-1 text-xs">
-                      <div className="flex items-center gap-2 font-semibold text-emerald-900">
-                        <MailCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>
-                          {t.otpSentNotice}{' '}
-                          <span className="font-mono" dir="ltr">
-                            {teacherOtpChallenge.email}
-                          </span>
-                        </span>
-                      </div>
-                      <p className="text-emerald-800 ps-6">{t.otpCheckInboxHint}</p>
-                    </div>
+                  {teacherSuccess && (
+                    <p className="text-xs text-emerald-700 font-medium">{teacherSuccess}</p>
+                  )}
 
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.otpCodeLabel}
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t.teacherFullNameLabel}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={80}
+                      value={teacherName}
+                      onChange={(e) => setTeacherName(e.target.value)}
+                      placeholder="Prof. Tariq Mahmood"
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t.teacherEmailLabel}
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={teacherEmail}
+                      onChange={(e) => setTeacherEmail(e.target.value)}
+                      placeholder={t.teacherEmailPlaceholder}
+                      dir="ltr"
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-medium text-slate-700">
+                        {t.teacherDepartmentLabel}
                       </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        pattern="\d{6}"
-                        maxLength={6}
-                        required
-                        value={teacherOtpInput}
-                        onChange={(e) =>
-                          setTeacherOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                        }
-                        placeholder={t.otpCodePlaceholder}
-                        dir="ltr"
-                        className="w-full h-11 px-3 text-center text-base font-mono tracking-[0.4em] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection('departments')}
+                        className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        + {t.addDepartmentBtn}
+                      </button>
                     </div>
-
-                    {teacherError && (
-                      <p className="text-xs text-red-600" role="alert">
-                        {teacherError}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={creatingTeacher || teacherOtpInput.length !== 6}
-                      className="w-full h-10 px-4 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    <select
+                      required
+                      value={teacherDepartment}
+                      onChange={(e) => setTeacherDepartment(e.target.value)}
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
                     >
-                      <KeyRound className="w-4 h-4 shrink-0" />
-                      <span>{creatingTeacher ? t.verifyingOtpBtn : t.verifyAndRegisterBtn}</span>
-                    </button>
-
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTeacherOtpChallenge(null);
-                          setTeacherOtpInput('');
-                          setTeacherError(null);
-                        }}
-                        className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>{t.editDetailsBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={creatingTeacher}
-                        onClick={() => void sendTeacherOtp()}
-                        className="text-emerald-700 hover:underline font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        {t.resendOtpBtn}
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <form
-                    onSubmit={handleCreateTeacher}
-                    className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-                  >
-                    <div className="flex items-center gap-2 text-slate-900">
-                      <UserPlus className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <h3 className="text-base font-semibold">{t.addTeacherTitle}</h3>
-                    </div>
-
-                    {teacherSuccess && (
-                      <p className="text-xs text-emerald-700 font-medium">{teacherSuccess}</p>
-                    )}
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.teacherFullNameLabel}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        minLength={2}
-                        maxLength={80}
-                        value={teacherName}
-                        onChange={(e) => setTeacherName(e.target.value)}
-                        placeholder="Prof. Tariq Mahmood"
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.teacherEmailLabel}
-                      </label>
-                      <input
-                        type="email"
-                        required
-                        value={teacherEmail}
-                        onChange={(e) => setTeacherEmail(e.target.value)}
-                        placeholder={t.teacherEmailPlaceholder}
-                        dir="ltr"
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="block text-xs font-medium text-slate-700">
-                          {t.teacherDepartmentLabel}
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setActiveSection('departments')}
-                          className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer"
-                        >
-                          + {t.addDepartmentBtn}
-                        </button>
-                      </div>
-                      <select
-                        required
-                        value={teacherDepartment}
-                        onChange={(e) => setTeacherDepartment(e.target.value)}
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      >
-                        <option value="" disabled>
-                          {t.selectDepartmentPlaceholder}
+                      <option value="" disabled>
+                        {t.selectDepartmentPlaceholder}
+                      </option>
+                      {departments.map((d) => (
+                        <option key={d.id} value={d.name}>
+                          {d.name} ({d.code})
                         </option>
-                        {departments.map((d) => (
-                          <option key={d.id} value={d.name}>
-                            {d.name} ({d.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                      ))}
+                    </select>
+                  </div>
 
-                    {teacherError && (
-                      <p className="text-xs text-red-600" role="alert">
-                        {teacherError}
-                      </p>
-                    )}
+                  {teacherError && (
+                    <p className="text-xs text-red-600" role="alert">
+                      {teacherError}
+                    </p>
+                  )}
 
-                    <button
-                      type="submit"
-                      disabled={creatingTeacher || departments.length === 0}
-                      className="w-full h-10 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
-                    >
-                      {creatingTeacher ? t.sendingOtpBtn : t.sendOtpBtn}
-                    </button>
-                  </form>
-                )}
+                  <button
+                    type="submit"
+                    disabled={creatingTeacher || departments.length === 0}
+                    className="w-full h-10 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    {creatingTeacher ? t.creatingAccountBtn : t.createTeacherBtn}
+                  </button>
+                </form>
               </div>
 
               <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -2145,92 +1888,10 @@ export function AdminPortal({
           {/* SECTION 5: Students & Section Classification */}
           {activeSection === 'students' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-              {studentOtpChallenge ? (
-                <form
-                  onSubmit={handleVerifyStudentOtp}
-                  className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-                >
-                  <div className="flex items-center gap-2 text-slate-900">
-                    <GraduationCap className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <h3 className="text-base font-semibold">{t.registerStudentTitle}</h3>
-                  </div>
-
-                  <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 space-y-1 text-xs">
-                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
-                      <MailCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>
-                        {t.otpSentNotice}{' '}
-                        <span className="font-mono" dir="ltr">
-                          {studentOtpChallenge.email}
-                        </span>
-                      </span>
-                    </div>
-                    <p className="text-emerald-800 ps-6">{t.otpCheckInboxHint}</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      {t.otpCodeLabel}
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="\d{6}"
-                      maxLength={6}
-                      required
-                      value={studentOtpInput}
-                      onChange={(e) =>
-                        setStudentOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                      }
-                      placeholder={t.otpCodePlaceholder}
-                      dir="ltr"
-                      className="w-full h-11 px-3 text-center text-base font-mono tracking-[0.4em] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                    />
-                  </div>
-
-                  {studentError && (
-                    <p className="text-xs text-red-600" role="alert">
-                      {studentError}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={creatingStudent || studentOtpInput.length !== 6}
-                    className="w-full h-10 px-4 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                  >
-                    <KeyRound className="w-4 h-4 shrink-0" />
-                    <span>{creatingStudent ? t.verifyingOtpBtn : t.verifyAndRegisterBtn}</span>
-                  </button>
-
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudentOtpChallenge(null);
-                        setStudentOtpInput('');
-                        setStudentError(null);
-                      }}
-                      className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>{t.editDetailsBtn}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={creatingStudent}
-                      onClick={() => void sendStudentOtp()}
-                      className="text-emerald-700 hover:underline font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {t.resendOtpBtn}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <form
-                  onSubmit={handleCreateStudent}
-                  className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-                >
+              <form
+                onSubmit={handleCreateStudent}
+                className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+              >
                   <div className="flex items-center gap-2 text-slate-900">
                     <GraduationCap className="w-4 h-4 text-emerald-600 shrink-0" />
                     <h3 className="text-base font-semibold">{t.registerStudentTitle}</h3>
@@ -2380,10 +2041,9 @@ export function AdminPortal({
                     disabled={creatingStudent}
                     className="w-full h-10 px-4 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
                   >
-                    {creatingStudent ? t.sendingOtpBtn : t.sendOtpBtn}
+                    {creatingStudent ? t.creatingAccountBtn : t.registerStudentBtn}
                   </button>
                 </form>
-              )}
 
               <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="p-5 border-b border-slate-200 space-y-3">
@@ -2562,163 +2222,80 @@ export function AdminPortal({
           {activeSection === 'admins' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
               <div className="xl:col-span-5 space-y-6">
-                {newAdminOtpChallenge ? (
-                  <form
-                    onSubmit={handleVerifyNewAdminOtp}
-                    className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                <form
+                  onSubmit={handleAddAdmin}
+                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                >
+                  <div className="flex items-center gap-2 text-slate-900">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <h3 className="text-base font-semibold">{t.addAdminTitle}</h3>
+                  </div>
+
+                  {newAdminSuccess && (
+                    <p className="text-xs text-emerald-700 font-medium">{newAdminSuccess}</p>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t.adminNameLabel}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={80}
+                      value={newAdminName}
+                      onChange={(e) => setNewAdminName(e.target.value)}
+                      placeholder="Dr. Salman Ahmed"
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t.adminEmailLabel}
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={newAdminEmail}
+                      onChange={(e) => setNewAdminEmail(e.target.value)}
+                      placeholder="admin@gmail.com or admin@iba-suk.edu.pk"
+                      dir="ltr"
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t.adminPasskeyLabel}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      maxLength={100}
+                      value={newAdminPasskey}
+                      onChange={(e) => setNewAdminPasskey(e.target.value)}
+                      placeholder={t.adminPasscodePlaceholder}
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  {newAdminError && (
+                    <p className="text-xs text-red-600" role="alert">
+                      {newAdminError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={creatingAdmin}
+                    className="w-full h-10 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
                   >
-                    <div className="flex items-center gap-2 text-slate-900">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <h3 className="text-base font-semibold">{t.addAdminTitle}</h3>
-                    </div>
-
-                    <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 space-y-1 text-xs">
-                      <div className="flex items-center gap-2 font-semibold text-emerald-900">
-                        <MailCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>
-                          {t.otpSentNotice}{' '}
-                          <span className="font-mono" dir="ltr">
-                            {newAdminOtpChallenge.email}
-                          </span>
-                        </span>
-                      </div>
-                      <p className="text-emerald-800 ps-6">{t.otpCheckInboxHint}</p>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.otpCodeLabel}
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        pattern="\d{6}"
-                        maxLength={6}
-                        required
-                        value={newAdminOtpInput}
-                        onChange={(e) =>
-                          setNewAdminOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                        }
-                        placeholder={t.otpCodePlaceholder}
-                        dir="ltr"
-                        className="w-full h-11 px-3 text-center text-base font-mono tracking-[0.4em] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    {newAdminError && (
-                      <p className="text-xs text-red-600" role="alert">
-                        {newAdminError}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={creatingAdmin || newAdminOtpInput.length !== 6}
-                      className="w-full h-10 px-4 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      <KeyRound className="w-4 h-4 shrink-0" />
-                      <span>{creatingAdmin ? t.verifyingOtpBtn : t.verifyAndRegisterBtn}</span>
-                    </button>
-
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNewAdminOtpChallenge(null);
-                          setNewAdminOtpInput('');
-                          setNewAdminError(null);
-                        }}
-                        className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>{t.editDetailsBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={creatingAdmin}
-                        onClick={() => void sendNewAdminOtp()}
-                        className="text-emerald-700 hover:underline font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        {t.resendOtpBtn}
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <form
-                    onSubmit={handleAddAdmin}
-                    className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-                  >
-                    <div className="flex items-center gap-2 text-slate-900">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <h3 className="text-base font-semibold">{t.addAdminTitle}</h3>
-                    </div>
-
-                    {newAdminSuccess && (
-                      <p className="text-xs text-emerald-700 font-medium">{newAdminSuccess}</p>
-                    )}
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.adminNameLabel}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        minLength={2}
-                        maxLength={80}
-                        value={newAdminName}
-                        onChange={(e) => setNewAdminName(e.target.value)}
-                        placeholder="Dr. Salman Ahmed"
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.adminEmailLabel}
-                      </label>
-                      <input
-                        type="email"
-                        required
-                        value={newAdminEmail}
-                        onChange={(e) => setNewAdminEmail(e.target.value)}
-                        placeholder="admin@gmail.com or admin@iba-suk.edu.pk"
-                        dir="ltr"
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        {t.adminPasskeyLabel}
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        maxLength={100}
-                        value={newAdminPasskey}
-                        onChange={(e) => setNewAdminPasskey(e.target.value)}
-                        placeholder={t.adminPasscodePlaceholder}
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    {newAdminError && (
-                      <p className="text-xs text-red-600" role="alert">
-                        {newAdminError}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={creatingAdmin}
-                      className="w-full h-10 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
-                    >
-                      {creatingAdmin ? t.sendingOtpBtn : t.sendOtpBtn}
-                    </button>
-                  </form>
-                )}
+                    {creatingAdmin ? t.creatingAccountBtn : t.addAdminBtn}
+                  </button>
+                </form>
 
                 {currentAdmin && currentAdmin.id !== 'env_admin' && (
                   <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">

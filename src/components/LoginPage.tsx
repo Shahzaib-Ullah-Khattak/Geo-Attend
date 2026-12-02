@@ -1,13 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  ArrowLeft,
-  KeyRound,
-  Lock,
-  MailCheck,
-  QrCode,
-  ShieldCheck,
-  UserPlus,
-} from 'lucide-react';
+import { Lock, QrCode, ShieldCheck, UserPlus } from 'lucide-react';
 import type {
   AdminAccount,
   AuthStatusResponse,
@@ -29,12 +21,6 @@ interface LoginPageProps {
     token: string,
     account: AdminAccount | TeacherAccount | StudentAccount
   ) => void;
-}
-
-interface PendingOtpChallenge {
-  purpose: 'activate' | 'admin_setup';
-  challengeId: string;
-  email: string;
 }
 
 export function LoginPage({
@@ -63,10 +49,6 @@ export function LoginPage({
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPasskey, setAdminPasskey] = useState('');
 
-  // OTP Verification Step state
-  const [otpChallenge, setOtpChallenge] = useState<PendingOtpChallenge | null>(null);
-  const [otpInput, setOtpInput] = useState('');
-
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -85,15 +67,11 @@ export function LoginPage({
       .then((data: AuthStatusResponse) => {
         setAuthStatus(data);
       })
-      .catch(() =>
-        setAuthStatus({ hasActiveAdmin: false, envConfigured: false, serverMailConfigured: false })
-      );
+      .catch(() => setAuthStatus({ hasActiveAdmin: false, envConfigured: false }));
   }, []);
 
   const switchMode = (next: 'signin' | 'activate' | 'admin_setup') => {
     setMode(next);
-    setOtpChallenge(null);
-    setOtpInput('');
     setError(null);
   };
 
@@ -130,7 +108,8 @@ export function LoginPage({
     }
   };
 
-  const sendActivateOtpRequest = async () => {
+  const handleActivateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
     const emailTrimmed = actEmail.trim().toLowerCase();
     if (!emailTrimmed.endsWith('@iba-suk.edu.pk')) {
@@ -144,7 +123,7 @@ export function LoginPage({
 
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/activate/request-otp', {
+      const res = await fetch('/api/auth/activate', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -156,32 +135,29 @@ export function LoginPage({
         }),
       });
       const { data, errorText } = await parseJsonSafe<{
-        challengeId?: string;
-        email?: string;
+        role: UserRole;
+        token: string;
+        account?: AdminAccount | TeacherAccount | StudentAccount;
         error?: string;
       }>(res);
       if (errorText) {
         setError(errorText);
         return;
       }
-      if (!res.ok || !data?.challengeId) {
-        setError(data?.error || 'Could not send verification OTP email.');
+      if (!res.ok || !data?.token || !data?.account) {
+        setError(data?.error || 'Could not activate account.');
         return;
       }
-      setOtpInput('');
-      setOtpChallenge({
-        purpose: 'activate',
-        challengeId: data.challengeId,
-        email: data.email || emailTrimmed,
-      });
+      onAuthenticated(data.role, data.token, data.account);
     } catch {
-      setError('Could not reach server while sending verification OTP.');
+      setError('Could not reach server while creating account.');
     } finally {
       setLoading(false);
     }
   };
 
-  const sendAdminClaimOtpRequest = async () => {
+  const handleClaimFirstAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null);
     const emailTrimmed = adminEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailTrimmed)) {
@@ -191,7 +167,7 @@ export function LoginPage({
 
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/admin/claim/request-otp', {
+      const res = await fetch('/api/auth/admin/claim', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -202,72 +178,9 @@ export function LoginPage({
         }),
       });
       const { data, errorText } = await parseJsonSafe<{
-        challengeId?: string;
-        email?: string;
-        error?: string;
-      }>(res);
-      if (errorText) {
-        setError(errorText);
-        return;
-      }
-      if (!res.ok || !data?.challengeId) {
-        setError(data?.error || 'Could not send admin verification OTP email.');
-        return;
-      }
-      setOtpInput('');
-      setOtpChallenge({
-        purpose: 'admin_setup',
-        challengeId: data.challengeId,
-        email: data.email || emailTrimmed,
-      });
-    } catch {
-      setError('Could not reach server while sending admin OTP.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRequestActivateOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await sendActivateOtpRequest();
-  };
-
-  const handleRequestAdminOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await sendAdminClaimOtpRequest();
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!otpChallenge) return;
-    setError(null);
-
-    const code = otpInput.trim();
-    if (!/^\d{6}$/.test(code)) {
-      setError('Please enter the 6-digit OTP code from your email.');
-      return;
-    }
-
-    setLoading(true);
-    const endpoint =
-      otpChallenge.purpose === 'admin_setup'
-        ? '/api/auth/admin/claim/verify-otp'
-        : '/api/auth/activate/verify-otp';
-
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          challengeId: otpChallenge.challengeId,
-          otp: code,
-        }),
-      });
-      const { data, errorText } = await parseJsonSafe<{
         role: UserRole;
         token: string;
-        account?: AdminAccount | TeacherAccount | StudentAccount;
+        account?: AdminAccount;
         admin?: AdminAccount;
         error?: string;
       }>(res);
@@ -277,12 +190,12 @@ export function LoginPage({
       }
       const account = data?.account || data?.admin;
       if (!res.ok || !data?.token || !account) {
-        setError(data?.error || 'OTP verification failed.');
+        setError(data?.error || 'Could not create first admin account.');
         return;
       }
       onAuthenticated(data.role, data.token, account);
     } catch {
-      setError('Could not reach server while verifying OTP.');
+      setError('Could not reach server while creating admin account.');
     } finally {
       setLoading(false);
     }
@@ -476,87 +389,9 @@ export function LoginPage({
                 </form>
               )}
 
-              {/* Step 2: OTP Verification Screen (NO OTP shown on screen; user reads from real email inbox) */}
-              {mode !== 'signin' && otpChallenge && otpChallenge.purpose === mode && (
-                <form onSubmit={handleVerifyOtp} className="space-y-4">
-                  <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/70 space-y-1.5 text-xs">
-                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
-                      <MailCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>
-                        {t.otpSentNotice}{' '}
-                        <span className="font-mono" dir="ltr">
-                          {otpChallenge.email}
-                        </span>
-                      </span>
-                    </div>
-                    <p className="text-emerald-800 ps-6">{t.otpCheckInboxHint}</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      {t.otpCodeLabel}
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="\d{6}"
-                      maxLength={6}
-                      required
-                      value={otpInput}
-                      onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder={t.otpCodePlaceholder}
-                      dir="ltr"
-                      className="w-full h-12 px-3 text-center text-lg font-mono tracking-[0.4em] bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    />
-                  </div>
-
-                  {error && (
-                    <p className="text-xs text-red-600" role="alert">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={loading || otpInput.length !== 6}
-                    className="w-full h-11 px-5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                  >
-                    <KeyRound className="w-4 h-4 shrink-0" />
-                    <span>{loading ? t.verifyingOtpBtn : t.verifyOtpBtn}</span>
-                  </button>
-
-                  <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpChallenge(null);
-                        setOtpInput('');
-                        setError(null);
-                      }}
-                      className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>{t.editDetailsBtn}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={() =>
-                        otpChallenge.purpose === 'admin_setup'
-                          ? sendAdminClaimOtpRequest()
-                          : sendActivateOtpRequest()
-                      }
-                      className="text-emerald-700 hover:underline font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {t.resendOtpBtn}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {/* Mode 2: Create Account (Step 1) */}
-              {mode === 'activate' && (!otpChallenge || otpChallenge.purpose !== 'activate') && (
-                <form onSubmit={handleRequestActivateOtp} className="space-y-4">
+              {/* Mode 2: Create Account (Activate pre-registered Teacher/Student directly) */}
+              {mode === 'activate' && (
+                <form onSubmit={handleActivateAccount} className="space-y-4">
                   {showAdminSetupTab && (
                     <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50 space-y-2 text-xs text-amber-900">
                       <p>{t.noAdminYetNotice}</p>
@@ -646,16 +481,14 @@ export function LoginPage({
                     className="w-full h-11 px-5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
                   >
                     <UserPlus className="w-4 h-4 shrink-0" />
-                    <span>{loading ? t.sendingOtpBtn : t.sendOtpBtn}</span>
+                    <span>{loading ? t.creatingAccountBtn : t.activateAccountBtn}</span>
                   </button>
                 </form>
               )}
 
-              {/* Mode 3: First Admin Creation (Step 1) */}
-              {mode === 'admin_setup' &&
-                showAdminSetupTab &&
-                (!otpChallenge || otpChallenge.purpose !== 'admin_setup') && (
-                  <form onSubmit={handleRequestAdminOtp} className="space-y-4">
+              {/* Mode 3: First Admin Creation */}
+              {mode === 'admin_setup' && showAdminSetupTab && (
+                <form onSubmit={handleClaimFirstAdmin} className="space-y-4">
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1.5">
                         {t.adminNameLabel}
@@ -713,7 +546,7 @@ export function LoginPage({
                       className="w-full h-11 px-5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
                     >
                       <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>{loading ? t.sendingOtpBtn : t.adminClaimBtn}</span>
+                      <span>{loading ? t.creatingAccountBtn : t.adminClaimBtn}</span>
                     </button>
                   </form>
                 )}

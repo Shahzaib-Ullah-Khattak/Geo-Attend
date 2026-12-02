@@ -159,7 +159,6 @@ export interface CheckInResponse {
 export interface AuthStatusResponse {
   hasActiveAdmin: boolean;
   envConfigured: boolean;
-  serverMailConfigured?: boolean;
 }
 
 export interface CourseAttendanceSummary {

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import nodemailer from 'nodemailer';
 import { createServer as createViteServer } from 'vite';
 
 dotenv.config();
@@ -474,193 +473,6 @@ function ensureStoreFile(): StoreData {
 
 let store: StoreData = ensureStoreFile();
 
-interface OtpChallenge {
-  id: string;
-  purpose:
-    | 'admin_claim'
-    | 'account_activate'
-    | 'admin_create_admin'
-    | 'admin_create_teacher'
-    | 'admin_create_student';
-  email: string;
-  otpHash: string;
-  expiresAt: number;
-  attempts: number;
-  adminActorKey?: string;
-  payload:
-    | {
-        purpose: 'admin_claim';
-        name: string;
-        email: string;
-        passkeyHash: string;
-      }
-    | {
-        purpose: 'account_activate';
-        role: 'teacher' | 'student';
-        targetId: string;
-        email: string;
-        username: string;
-        passwordHash: string;
-      }
-    | {
-        purpose: 'admin_create_admin';
-        name: string;
-        email: string;
-        passkeyHash: string;
-      }
-    | {
-        purpose: 'admin_create_teacher';
-        name: string;
-        email: string;
-        department: string;
-      }
-    | {
-        purpose: 'admin_create_student';
-        cmsId: string;
-        name: string;
-        email: string;
-        semester: string;
-        enrollmentYear: number;
-        section: string;
-      };
-}
-
-const otpChallenges = new Map<string, OtpChallenge>();
-const OTP_TTL_MS = 10 * 60 * 1000;
-const OTP_MAX_ATTEMPTS = 5;
-
-function cleanupExpiredOtps(): void {
-  const now = Date.now();
-  for (const [key, ch] of otpChallenges.entries()) {
-    if (now > ch.expiresAt) {
-      otpChallenges.delete(key);
-    }
-  }
-}
-
-function getMailConfig() {
-  const smtpUser = (process.env.SMTP_USER || process.env.GMAIL_USER || '').trim();
-  const rawSmtpPass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '').trim();
-  const smtpHost = (process.env.SMTP_HOST || '').trim() || (smtpUser ? 'smtp.gmail.com' : '');
-  const smtpPass =
-    smtpHost.toLowerCase() === 'smtp.gmail.com' || process.env.GMAIL_APP_PASSWORD
-      ? rawSmtpPass.replace(/\s+/g, '')
-      : rawSmtpPass;
-  const smtpPort = Number((process.env.SMTP_PORT || '').trim() || 465);
-  const smtpFrom = (process.env.OTP_FROM_EMAIL || '').trim() || smtpUser;
-
-  const hasSmtp =
-    smtpHost.length > 0 &&
-    smtpUser.length > 0 &&
-    smtpPass.length > 0 &&
-    !smtpUser.startsWith('MY_') &&
-    !smtpPass.startsWith('MY_');
-
-  const resendKey = (process.env.RESEND_API_KEY || '').trim();
-  const resendFrom =
-    (process.env.OTP_FROM_EMAIL || '').trim() || 'GeoAttend <onboarding@resend.dev>';
-  const hasResend = resendKey.length > 0 && !resendKey.startsWith('MY_');
-
-  return {
-    hasSmtp,
-    smtpHost,
-    smtpPort: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 465,
-    smtpUser,
-    smtpPass,
-    smtpFrom,
-    hasResend,
-    resendKey,
-    resendFrom,
-  };
-}
-
-async function dispatchOtpEmail(
-  email: string,
-  otp: string,
-  purposeLabel: string
-): Promise<
-  | { ok: true; deliveredVia: 'email' }
-  | { ok: false; status: number; error: string }
-> {
-  const mail = getMailConfig();
-  const subject = `GeoAttend Verification OTP: ${otp}`;
-  const bodyText = `Your GeoAttend verification code for ${purposeLabel} is: ${otp}\n\nThis code expires in 10 minutes. Do not share it with anyone.`;
-
-  if (mail.hasSmtp) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: mail.smtpHost,
-        port: mail.smtpPort,
-        secure: mail.smtpPort === 465,
-        auth: {
-          user: mail.smtpUser,
-          pass: mail.smtpPass,
-        },
-      });
-      await transporter.sendMail({
-        from: mail.smtpFrom,
-        to: email,
-        subject,
-        text: bodyText,
-      });
-      return { ok: true, deliveredVia: 'email' };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'SMTP delivery failed.';
-      return {
-        ok: false,
-        status: 422,
-        error: `Could not send verification email via SMTP (${msg}). Please check your email and SMTP configuration.`,
-      };
-    }
-  }
-
-  if (mail.hasResend) {
-    try {
-      const resp = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${mail.resendKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: mail.resendFrom,
-          to: [email],
-          subject,
-          text: bodyText,
-        }),
-      });
-      if (resp.ok) {
-        return { ok: true, deliveredVia: 'email' };
-      }
-      const errBody = (await resp.json().catch(() => null)) as { message?: string } | null;
-      const rawMsg = errBody?.message || '';
-      const isInvalidKey =
-        resp.status === 401 ||
-        resp.status === 403 ||
-        rawMsg.toLowerCase().includes('api key');
-      return {
-        ok: false,
-        status: 422,
-        error: isInvalidKey
-          ? 'Configured email service key is invalid. Add GMAIL_USER and GMAIL_APP_PASSWORD in server Secrets (and reload) to send OTP emails via Gmail.'
-          : `Email service rejected sending the OTP${rawMsg ? `: ${rawMsg}` : ''}.`,
-      };
-    } catch {
-      return {
-        ok: false,
-        status: 422,
-        error: 'Failed to reach email delivery service.',
-      };
-    }
-  }
-
-  return {
-    ok: false,
-    status: 422,
-    error:
-      'Email sender is not configured on the server. Add GMAIL_USER + GMAIL_APP_PASSWORD (or SMTP_HOST/SMTP_USER/SMTP_PASS, or RESEND_API_KEY) in server Secrets to send real OTP emails.',
-  };
-}
 
 function persistStore(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -1262,14 +1074,11 @@ async function startServer(): Promise<void> {
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     const envPass = (process.env.ADMIN_PASSCODE || '').trim();
     const envConfigured = envPass.length > 0;
-    const mail = getMailConfig();
-    const serverMailConfigured = mail.hasSmtp || mail.hasResend;
     const hasActiveAdmin = store.admins.some((a) => a.active);
-    res.json({ hasActiveAdmin, envConfigured, serverMailConfigured });
+    res.json({ hasActiveAdmin, envConfigured });
   });
 
-  app.post('/api/auth/admin/claim/request-otp', async (req: Request, res: Response) => {
-    cleanupExpiredOtps();
+  app.post('/api/auth/admin/claim', (req: Request, res: Response) => {
     if (store.admins.some((a) => a.active)) {
       res.status(409).json({
         error: 'An active Admin already exists. Sign in via the Login Portal.',
@@ -1287,9 +1096,7 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!isValidEmail(email)) {
-      res.status(400).json({
-        error: 'Please enter a valid email address.',
-      });
+      res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
     if (passkey.length < 6 || passkey.length > 100) {
@@ -1301,98 +1108,15 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const otp = String(crypto.randomInt(100000, 1000000));
-    const delivery = await dispatchOtpEmail(email, otp, 'First Admin Registration');
-    if (!delivery.ok) {
-      res.status(delivery.status).json({ error: delivery.error });
-      return;
-    }
-
-    const challengeId = `otp_${crypto.randomBytes(10).toString('hex')}`;
-    otpChallenges.set(challengeId, {
-      id: challengeId,
-      purpose: 'admin_claim',
-      email,
-      otpHash: hashPassword(otp),
-      expiresAt: Date.now() + OTP_TTL_MS,
-      attempts: 0,
-      payload: {
-        purpose: 'admin_claim',
-        name,
-        email,
-        passkeyHash: hashPassword(passkey),
-      },
-    });
-
-    res.json({
-      challengeId,
-      email,
-      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-      deliveredVia: delivery.deliveredVia,
-    });
-  });
-
-  app.post('/api/auth/admin/claim/verify-otp', (req: Request, res: Response) => {
-    cleanupExpiredOtps();
-    const body = req.body as Record<string, unknown>;
-    const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-    const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
-
-    if (!challengeId || !/^\d{6}$/.test(otp)) {
-      res.status(400).json({ error: 'Please enter the valid 6-digit OTP code.' });
-      return;
-    }
-
-    const challenge = otpChallenges.get(challengeId);
-    if (!challenge || challenge.purpose !== 'admin_claim' || challenge.payload.purpose !== 'admin_claim') {
-      res.status(404).json({ error: 'OTP session expired or not found. Request a new OTP.' });
-      return;
-    }
-    if (Date.now() > challenge.expiresAt) {
-      otpChallenges.delete(challengeId);
-      res.status(401).json({ error: 'OTP has expired. Please request a new OTP.' });
-      return;
-    }
-
-    if (!verifyPassword(otp, challenge.otpHash)) {
-      challenge.attempts += 1;
-      const remaining = OTP_MAX_ATTEMPTS - challenge.attempts;
-      if (remaining <= 0) {
-        otpChallenges.delete(challengeId);
-        res.status(429).json({
-          error: 'Too many wrong OTP attempts. Please request a fresh OTP.',
-        });
-        return;
-      }
-      res.status(401).json({
-        error: `Incorrect OTP code. ${remaining} attempt(s) remaining.`,
-      });
-      return;
-    }
-
-    if (store.admins.some((a) => a.active)) {
-      otpChallenges.delete(challengeId);
-      res.status(409).json({
-        error: 'An active Admin already exists. Sign in via the Login Portal.',
-      });
-      return;
-    }
-    if (store.admins.some((a) => (a.email || '').toLowerCase() === challenge.payload.email)) {
-      otpChallenges.delete(challengeId);
-      res.status(409).json({ error: 'This admin email is already registered.' });
-      return;
-    }
-
     const admin: StoredAdmin = {
       id: `adm_${crypto.randomBytes(6).toString('hex')}`,
-      name: challenge.payload.name,
-      email: challenge.payload.email,
-      passkeyHash: challenge.payload.passkeyHash,
+      name,
+      email,
+      passkeyHash: hashPassword(passkey),
       active: true,
       createdAt: new Date().toISOString(),
     };
 
-    otpChallenges.delete(challengeId);
     store.admins.push(admin);
     persistStore();
 
@@ -1474,7 +1198,7 @@ async function startServer(): Promise<void> {
       if (!matchedTeacher.accountActivated) {
         res.status(422).json({
           error:
-            'Your teacher email is pre-registered by Admin. Click "Create Account" first to verify OTP and set your password.',
+            'Your teacher email is pre-registered by Admin. Click "Create Account" first to set your username and password.',
         });
         return;
       }
@@ -1502,7 +1226,7 @@ async function startServer(): Promise<void> {
       if (!matchedStudent.accountActivated) {
         res.status(422).json({
           error:
-            'Your student email is pre-registered by Admin. Click "Create Account" first to verify OTP using your @iba-suk.edu.pk email and CMS ID.',
+            'Your student email is pre-registered by Admin. Click "Create Account" first using your @iba-suk.edu.pk email and CMS ID.',
         });
         return;
       }
@@ -1522,9 +1246,8 @@ async function startServer(): Promise<void> {
     res.status(401).json({ error: 'No matching account found or invalid credentials.' });
   });
 
-  // --- Self-Service Account Creation with Mandatory OTP Verification ---
-  app.post('/api/auth/activate/request-otp', async (req: Request, res: Response) => {
-    cleanupExpiredOtps();
+  // --- Self-Service Account Creation for Pre-Registered Teacher/Student (No OTP) ---
+  app.post('/api/auth/activate', (req: Request, res: Response) => {
     const body = req.body as Record<string, unknown>;
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const cmsId = typeof body.cmsId === 'string' ? body.cmsId.trim() : '';
@@ -1560,35 +1283,20 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      const otp = String(crypto.randomInt(100000, 1000000));
-      const delivery = await dispatchOtpEmail(email, otp, 'Teacher Account Activation');
-      if (!delivery.ok) {
-        res.status(delivery.status).json({ error: delivery.error });
-        return;
-      }
-      const challengeId = `otp_${crypto.randomBytes(10).toString('hex')}`;
-      otpChallenges.set(challengeId, {
-        id: challengeId,
-        purpose: 'account_activate',
-        email,
-        otpHash: hashPassword(otp),
-        expiresAt: Date.now() + OTP_TTL_MS,
-        attempts: 0,
-        payload: {
-          purpose: 'account_activate',
-          role: 'teacher',
-          targetId: teacher.id,
-          email,
-          username,
-          passwordHash: hashPassword(password),
-        },
-      });
-      res.json({
-        challengeId,
-        email,
+      teacher.username = username;
+      teacher.passwordHash = hashPassword(password);
+      teacher.accountActivated = true;
+      persistStore();
+
+      const token = signAuthToken({
         role: 'teacher',
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-        deliveredVia: delivery.deliveredVia,
+        teacherId: teacher.id,
+        exp: Date.now() + 12 * 60 * 60 * 1000,
+      });
+      res.status(201).json({
+        role: 'teacher',
+        token,
+        account: toPublicTeacher(teacher),
       });
       return;
     }
@@ -1614,35 +1322,20 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const otp = String(crypto.randomInt(100000, 1000000));
-      const delivery = await dispatchOtpEmail(email, otp, 'Student Account Activation');
-      if (!delivery.ok) {
-        res.status(delivery.status).json({ error: delivery.error });
-        return;
-      }
-      const challengeId = `otp_${crypto.randomBytes(10).toString('hex')}`;
-      otpChallenges.set(challengeId, {
-        id: challengeId,
-        purpose: 'account_activate',
-        email,
-        otpHash: hashPassword(otp),
-        expiresAt: Date.now() + OTP_TTL_MS,
-        attempts: 0,
-        payload: {
-          purpose: 'account_activate',
-          role: 'student',
-          targetId: student.id,
-          email,
-          username,
-          passwordHash: hashPassword(password),
-        },
-      });
-      res.json({
-        challengeId,
-        email,
+      student.username = username;
+      student.passwordHash = hashPassword(password);
+      student.accountActivated = true;
+      persistStore();
+
+      const token = signAuthToken({
         role: 'student',
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-        deliveredVia: delivery.deliveredVia,
+        studentId: student.id,
+        exp: Date.now() + 12 * 60 * 60 * 1000,
+      });
+      res.status(201).json({
+        role: 'student',
+        token,
+        account: toPublicStudent(student),
       });
       return;
     }
@@ -1650,105 +1343,6 @@ async function startServer(): Promise<void> {
     res.status(404).json({
       error:
         'This @iba-suk.edu.pk email was not registered by the Admin. Ask the Admin to register your email first.',
-    });
-  });
-
-  app.post('/api/auth/activate/verify-otp', (req: Request, res: Response) => {
-    cleanupExpiredOtps();
-    const body = req.body as Record<string, unknown>;
-    const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-    const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
-
-    if (!challengeId || !/^\d{6}$/.test(otp)) {
-      res.status(400).json({ error: 'Please enter the valid 6-digit OTP code.' });
-      return;
-    }
-
-    const challenge = otpChallenges.get(challengeId);
-    if (
-      !challenge ||
-      challenge.purpose !== 'account_activate' ||
-      challenge.payload.purpose !== 'account_activate'
-    ) {
-      res.status(404).json({ error: 'OTP session expired or not found. Request a new OTP.' });
-      return;
-    }
-    if (Date.now() > challenge.expiresAt) {
-      otpChallenges.delete(challengeId);
-      res.status(401).json({ error: 'OTP has expired. Please request a new OTP.' });
-      return;
-    }
-
-    if (!verifyPassword(otp, challenge.otpHash)) {
-      challenge.attempts += 1;
-      const remaining = OTP_MAX_ATTEMPTS - challenge.attempts;
-      if (remaining <= 0) {
-        otpChallenges.delete(challengeId);
-        res.status(429).json({
-          error: 'Too many wrong OTP attempts. Please request a fresh OTP.',
-        });
-        return;
-      }
-      res.status(401).json({
-        error: `Incorrect OTP code. ${remaining} attempt(s) remaining.`,
-      });
-      return;
-    }
-
-    const payload = challenge.payload;
-    if (isUsernameTakenAnywhere(payload.username)) {
-      otpChallenges.delete(challengeId);
-      res.status(409).json({ error: 'This username was just claimed. Please try another.' });
-      return;
-    }
-
-    if (payload.role === 'teacher') {
-      const teacher = store.teachers.find((t) => t.id === payload.targetId);
-      if (!teacher || teacher.accountActivated) {
-        otpChallenges.delete(challengeId);
-        res.status(409).json({ error: 'Teacher account is no longer pending activation.' });
-        return;
-      }
-      teacher.username = payload.username;
-      teacher.passwordHash = payload.passwordHash;
-      teacher.accountActivated = true;
-      otpChallenges.delete(challengeId);
-      persistStore();
-
-      const token = signAuthToken({
-        role: 'teacher',
-        teacherId: teacher.id,
-        exp: Date.now() + 12 * 60 * 60 * 1000,
-      });
-      res.status(201).json({
-        role: 'teacher',
-        token,
-        account: toPublicTeacher(teacher),
-      });
-      return;
-    }
-
-    const student = store.students.find((s) => s.id === payload.targetId);
-    if (!student || student.accountActivated) {
-      otpChallenges.delete(challengeId);
-      res.status(409).json({ error: 'Student account is no longer pending activation.' });
-      return;
-    }
-    student.username = payload.username;
-    student.passwordHash = payload.passwordHash;
-    student.accountActivated = true;
-    otpChallenges.delete(challengeId);
-    persistStore();
-
-    const token = signAuthToken({
-      role: 'student',
-      studentId: student.id,
-      exp: Date.now() + 12 * 60 * 60 * 1000,
-    });
-    res.status(201).json({
-      role: 'student',
-      token,
-      account: toPublicStudent(student),
     });
   });
 
@@ -1760,132 +1354,41 @@ async function startServer(): Promise<void> {
     res.json({ admins: list });
   });
 
-  app.post(
-    '/api/admin/admins/request-otp',
-    requireAdmin,
-    async (req: AuthenticatedRequest, res: Response) => {
-      cleanupExpiredOtps();
-      const body = req.body as Record<string, unknown>;
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
-      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-      const passkey = typeof body.passkey === 'string' ? body.passkey.trim() : '';
+  app.post('/api/admin/admins', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const passkey = typeof body.passkey === 'string' ? body.passkey.trim() : '';
 
-      if (name.length < 2 || name.length > 80) {
-        res.status(400).json({ error: 'Admin name must be 2–80 characters.' });
-        return;
-      }
-      if (!isValidEmail(email)) {
-        res.status(400).json({ error: 'Please enter a valid admin email address.' });
-        return;
-      }
-      if (passkey.length < 6 || passkey.length > 100) {
-        res.status(400).json({ error: 'Admin passkey must be 6–100 characters.' });
-        return;
-      }
-      if (store.admins.some((a) => (a.email || '').toLowerCase() === email)) {
-        res.status(409).json({ error: 'This admin email is already registered.' });
-        return;
-      }
-
-      const otp = String(crypto.randomInt(100000, 1000000));
-      const delivery = await dispatchOtpEmail(email, otp, 'New Admin Registration');
-      if (!delivery.ok) {
-        res.status(delivery.status).json({ error: delivery.error });
-        return;
-      }
-
-      const challengeId = `otp_${crypto.randomBytes(10).toString('hex')}`;
-      otpChallenges.set(challengeId, {
-        id: challengeId,
-        purpose: 'admin_create_admin',
-        email,
-        otpHash: hashPassword(otp),
-        expiresAt: Date.now() + OTP_TTL_MS,
-        attempts: 0,
-        adminActorKey: req.auth?.adminId || 'env_admin',
-        payload: {
-          purpose: 'admin_create_admin',
-          name,
-          email,
-          passkeyHash: hashPassword(passkey),
-        },
-      });
-
-      res.json({
-        challengeId,
-        email,
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-      });
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Admin name must be 2–80 characters.' });
+      return;
     }
-  );
-
-  app.post(
-    '/api/admin/admins/verify-otp',
-    requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      cleanupExpiredOtps();
-      const body = req.body as Record<string, unknown>;
-      const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
-
-      if (!challengeId || !/^\d{6}$/.test(otp)) {
-        res.status(400).json({ error: 'Please enter the valid 6-digit OTP code.' });
-        return;
-      }
-
-      const challenge = otpChallenges.get(challengeId);
-      const actorKey = req.auth?.adminId || 'env_admin';
-      if (
-        !challenge ||
-        challenge.purpose !== 'admin_create_admin' ||
-        challenge.payload.purpose !== 'admin_create_admin' ||
-        challenge.adminActorKey !== actorKey
-      ) {
-        res.status(404).json({ error: 'OTP session expired or not found. Request a new OTP.' });
-        return;
-      }
-      if (Date.now() > challenge.expiresAt) {
-        otpChallenges.delete(challengeId);
-        res.status(401).json({ error: 'OTP has expired. Please request a new OTP.' });
-        return;
-      }
-      if (!verifyPassword(otp, challenge.otpHash)) {
-        challenge.attempts += 1;
-        const remaining = OTP_MAX_ATTEMPTS - challenge.attempts;
-        if (remaining <= 0) {
-          otpChallenges.delete(challengeId);
-          res.status(429).json({
-            error: 'Too many wrong OTP attempts. Please request a fresh OTP.',
-          });
-          return;
-        }
-        res.status(401).json({
-          error: `Incorrect OTP code. ${remaining} attempt(s) remaining.`,
-        });
-        return;
-      }
-
-      const payload = challenge.payload;
-      if (store.admins.some((a) => (a.email || '').toLowerCase() === payload.email)) {
-        otpChallenges.delete(challengeId);
-        res.status(409).json({ error: 'This admin email is already registered.' });
-        return;
-      }
-
-      const admin: StoredAdmin = {
-        id: `adm_${crypto.randomBytes(6).toString('hex')}`,
-        name: payload.name,
-        email: payload.email,
-        passkeyHash: payload.passkeyHash,
-        active: true,
-        createdAt: new Date().toISOString(),
-      };
-      otpChallenges.delete(challengeId);
-      store.admins.push(admin);
-      persistStore();
-      res.status(201).json({ admin: toPublicAdmin(admin) });
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid admin email address.' });
+      return;
     }
-  );
+    if (passkey.length < 6 || passkey.length > 100) {
+      res.status(400).json({ error: 'Admin passkey must be 6–100 characters.' });
+      return;
+    }
+    if (store.admins.some((a) => (a.email || '').toLowerCase() === email)) {
+      res.status(409).json({ error: 'This admin email is already registered.' });
+      return;
+    }
+
+    const admin: StoredAdmin = {
+      id: `adm_${crypto.randomBytes(6).toString('hex')}`,
+      name,
+      email,
+      passkeyHash: hashPassword(passkey),
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    store.admins.push(admin);
+    persistStore();
+    res.status(201).json({ admin: toPublicAdmin(admin) });
+  });
 
   app.post(
     '/api/admin/admins/deactivate-self',
@@ -2124,137 +1627,46 @@ async function startServer(): Promise<void> {
     res.json({ teachers: list });
   });
 
-  app.post(
-    '/api/admin/teachers/request-otp',
-    requireAdmin,
-    async (req: AuthenticatedRequest, res: Response) => {
-      cleanupExpiredOtps();
-      const body = req.body as Record<string, unknown>;
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
-      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-      const department = typeof body.department === 'string' ? body.department.trim() : '';
+  app.post('/api/admin/teachers', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const department = typeof body.department === 'string' ? body.department.trim() : '';
 
-      if (name.length < 2 || name.length > 80) {
-        res.status(400).json({ error: 'Teacher name must be 2–80 characters.' });
-        return;
-      }
-      if (!isIbaEmail(email)) {
-        res.status(400).json({
-          error: 'Teacher email must end with @iba-suk.edu.pk.',
-        });
-        return;
-      }
-      if (department.length < 2 || department.length > 80) {
-        res.status(400).json({ error: 'Department must be 2–80 characters.' });
-        return;
-      }
-      if (isEmailTakenAnywhere(email)) {
-        res.status(409).json({ error: 'This @iba-suk.edu.pk email is already registered.' });
-        return;
-      }
-
-      const otp = String(crypto.randomInt(100000, 1000000));
-      const delivery = await dispatchOtpEmail(email, otp, 'Teacher Registration');
-      if (!delivery.ok) {
-        res.status(delivery.status).json({ error: delivery.error });
-        return;
-      }
-
-      const challengeId = `otp_${crypto.randomBytes(10).toString('hex')}`;
-      otpChallenges.set(challengeId, {
-        id: challengeId,
-        purpose: 'admin_create_teacher',
-        email,
-        otpHash: hashPassword(otp),
-        expiresAt: Date.now() + OTP_TTL_MS,
-        attempts: 0,
-        adminActorKey: req.auth?.adminId || 'env_admin',
-        payload: {
-          purpose: 'admin_create_teacher',
-          name,
-          email,
-          department,
-        },
-      });
-
-      res.json({
-        challengeId,
-        email,
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-      });
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Teacher name must be 2–80 characters.' });
+      return;
     }
-  );
-
-  app.post(
-    '/api/admin/teachers/verify-otp',
-    requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      cleanupExpiredOtps();
-      const body = req.body as Record<string, unknown>;
-      const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
-
-      if (!challengeId || !/^\d{6}$/.test(otp)) {
-        res.status(400).json({ error: 'Please enter the valid 6-digit OTP code.' });
-        return;
-      }
-
-      const challenge = otpChallenges.get(challengeId);
-      const actorKey = req.auth?.adminId || 'env_admin';
-      if (
-        !challenge ||
-        challenge.purpose !== 'admin_create_teacher' ||
-        challenge.payload.purpose !== 'admin_create_teacher' ||
-        challenge.adminActorKey !== actorKey
-      ) {
-        res.status(404).json({ error: 'OTP session expired or not found. Request a new OTP.' });
-        return;
-      }
-      if (Date.now() > challenge.expiresAt) {
-        otpChallenges.delete(challengeId);
-        res.status(401).json({ error: 'OTP has expired. Please request a new OTP.' });
-        return;
-      }
-      if (!verifyPassword(otp, challenge.otpHash)) {
-        challenge.attempts += 1;
-        const remaining = OTP_MAX_ATTEMPTS - challenge.attempts;
-        if (remaining <= 0) {
-          otpChallenges.delete(challengeId);
-          res.status(429).json({
-            error: 'Too many wrong OTP attempts. Please request a fresh OTP.',
-          });
-          return;
-        }
-        res.status(401).json({
-          error: `Incorrect OTP code. ${remaining} attempt(s) remaining.`,
-        });
-        return;
-      }
-
-      const payload = challenge.payload;
-      if (isEmailTakenAnywhere(payload.email)) {
-        otpChallenges.delete(challengeId);
-        res.status(409).json({ error: 'This @iba-suk.edu.pk email is already registered.' });
-        return;
-      }
-
-      const teacher: StoredTeacher = {
-        id: `tch_${crypto.randomBytes(6).toString('hex')}`,
-        name: payload.name,
-        email: payload.email,
-        username: '',
-        department: payload.department,
-        passwordHash: '',
-        accountActivated: false,
-        createdAt: new Date().toISOString(),
-      };
-
-      otpChallenges.delete(challengeId);
-      store.teachers.push(teacher);
-      persistStore();
-      res.status(201).json({ teacher: toPublicTeacher(teacher) });
+    if (!isIbaEmail(email)) {
+      res.status(400).json({
+        error: 'Teacher email must end with @iba-suk.edu.pk.',
+      });
+      return;
     }
-  );
+    if (department.length < 2 || department.length > 80) {
+      res.status(400).json({ error: 'Department must be 2–80 characters.' });
+      return;
+    }
+    if (isEmailTakenAnywhere(email)) {
+      res.status(409).json({ error: 'This @iba-suk.edu.pk email is already registered.' });
+      return;
+    }
+
+    const teacher: StoredTeacher = {
+      id: `tch_${crypto.randomBytes(6).toString('hex')}`,
+      name,
+      email,
+      username: '',
+      department,
+      passwordHash: '',
+      accountActivated: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.teachers.push(teacher);
+    persistStore();
+    res.status(201).json({ teacher: toPublicTeacher(teacher) });
+  });
 
   app.delete('/api/admin/teachers/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.id || '').trim();
@@ -2277,171 +1689,72 @@ async function startServer(): Promise<void> {
     res.json({ students: list });
   });
 
-  app.post(
-    '/api/admin/students/request-otp',
-    requireAdmin,
-    async (req: AuthenticatedRequest, res: Response) => {
-      cleanupExpiredOtps();
-      const body = req.body as Record<string, unknown>;
-      const cmsId = typeof body.cmsId === 'string' ? body.cmsId.trim() : '';
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
-      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-      const semester = typeof body.semester === 'string' ? body.semester.trim() : '';
-      const enrollmentYear = Number(body.enrollmentYear);
-      const section = typeof body.section === 'string' ? body.section.trim() : '';
+  app.post('/api/admin/students', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const cmsId = typeof body.cmsId === 'string' ? body.cmsId.trim() : '';
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const semester = typeof body.semester === 'string' ? body.semester.trim() : '';
+    const enrollmentYear = Number(body.enrollmentYear);
+    const section = typeof body.section === 'string' ? body.section.trim() : '';
 
-      if (!isValidCmsId(cmsId)) {
-        res.status(400).json({
-          error: 'CMS ID must strictly follow the 3-2-4 pattern (e.g. 023-24-0324).',
-        });
-        return;
-      }
-      if (name.length < 2 || name.length > 80) {
-        res.status(400).json({ error: 'Student name must be 2–80 characters.' });
-        return;
-      }
-      if (!isIbaEmail(email)) {
-        res.status(400).json({
-          error: 'Student email must end with @iba-suk.edu.pk.',
-        });
-        return;
-      }
-      if (semester.length < 1 || semester.length > 40) {
-        res.status(400).json({ error: 'Semester is required.' });
-        return;
-      }
-      if (!Number.isInteger(enrollmentYear) || enrollmentYear < 2000 || enrollmentYear > 2100) {
-        res.status(400).json({ error: 'Enrollment year must be a valid year (2000–2100).' });
-        return;
-      }
-      if (section.length < 1 || section.length > 30) {
-        res.status(400).json({ error: 'Section is required.' });
-        return;
-      }
-
-      if (
-        store.students.some((s) => s.cmsId.toLowerCase() === cmsId.toLowerCase()) ||
-        isEmailTakenAnywhere(email)
-      ) {
-        res.status(409).json({
-          error: 'A student with this CMS ID or @iba-suk.edu.pk email is already registered.',
-        });
-        return;
-      }
-
-      const otp = String(crypto.randomInt(100000, 1000000));
-      const delivery = await dispatchOtpEmail(email, otp, 'Student Registration');
-      if (!delivery.ok) {
-        res.status(delivery.status).json({ error: delivery.error });
-        return;
-      }
-
-      const challengeId = `otp_${crypto.randomBytes(10).toString('hex')}`;
-      otpChallenges.set(challengeId, {
-        id: challengeId,
-        purpose: 'admin_create_student',
-        email,
-        otpHash: hashPassword(otp),
-        expiresAt: Date.now() + OTP_TTL_MS,
-        attempts: 0,
-        adminActorKey: req.auth?.adminId || 'env_admin',
-        payload: {
-          purpose: 'admin_create_student',
-          cmsId,
-          name,
-          email,
-          semester,
-          enrollmentYear,
-          section,
-        },
+    if (!isValidCmsId(cmsId)) {
+      res.status(400).json({
+        error: 'CMS ID must strictly follow the 3-2-4 pattern (e.g. 023-24-0324).',
       });
-
-      res.json({
-        challengeId,
-        email,
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+      return;
+    }
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Student name must be 2–80 characters.' });
+      return;
+    }
+    if (!isIbaEmail(email)) {
+      res.status(400).json({
+        error: 'Student email must end with @iba-suk.edu.pk.',
       });
+      return;
     }
-  );
-
-  app.post(
-    '/api/admin/students/verify-otp',
-    requireAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      cleanupExpiredOtps();
-      const body = req.body as Record<string, unknown>;
-      const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
-
-      if (!challengeId || !/^\d{6}$/.test(otp)) {
-        res.status(400).json({ error: 'Please enter the valid 6-digit OTP code.' });
-        return;
-      }
-
-      const challenge = otpChallenges.get(challengeId);
-      const actorKey = req.auth?.adminId || 'env_admin';
-      if (
-        !challenge ||
-        challenge.purpose !== 'admin_create_student' ||
-        challenge.payload.purpose !== 'admin_create_student' ||
-        challenge.adminActorKey !== actorKey
-      ) {
-        res.status(404).json({ error: 'OTP session expired or not found. Request a new OTP.' });
-        return;
-      }
-      if (Date.now() > challenge.expiresAt) {
-        otpChallenges.delete(challengeId);
-        res.status(401).json({ error: 'OTP has expired. Please request a new OTP.' });
-        return;
-      }
-      if (!verifyPassword(otp, challenge.otpHash)) {
-        challenge.attempts += 1;
-        const remaining = OTP_MAX_ATTEMPTS - challenge.attempts;
-        if (remaining <= 0) {
-          otpChallenges.delete(challengeId);
-          res.status(429).json({
-            error: 'Too many wrong OTP attempts. Please request a fresh OTP.',
-          });
-          return;
-        }
-        res.status(401).json({
-          error: `Incorrect OTP code. ${remaining} attempt(s) remaining.`,
-        });
-        return;
-      }
-
-      const payload = challenge.payload;
-      if (
-        store.students.some((s) => s.cmsId.toLowerCase() === payload.cmsId.toLowerCase()) ||
-        isEmailTakenAnywhere(payload.email)
-      ) {
-        otpChallenges.delete(challengeId);
-        res.status(409).json({
-          error: 'A student with this CMS ID or @iba-suk.edu.pk email is already registered.',
-        });
-        return;
-      }
-
-      const student: StoredStudent = {
-        id: `stu_${crypto.randomBytes(6).toString('hex')}`,
-        cmsId: payload.cmsId,
-        name: payload.name,
-        email: payload.email,
-        username: '',
-        semester: payload.semester,
-        enrollmentYear: payload.enrollmentYear,
-        section: payload.section,
-        passwordHash: '',
-        accountActivated: false,
-        createdAt: new Date().toISOString(),
-      };
-
-      otpChallenges.delete(challengeId);
-      store.students.push(student);
-      persistStore();
-      res.status(201).json({ student: toPublicStudent(student) });
+    if (semester.length < 1 || semester.length > 40) {
+      res.status(400).json({ error: 'Semester is required.' });
+      return;
     }
-  );
+    if (!Number.isInteger(enrollmentYear) || enrollmentYear < 2000 || enrollmentYear > 2100) {
+      res.status(400).json({ error: 'Enrollment year must be a valid year (2000–2100).' });
+      return;
+    }
+    if (section.length < 1 || section.length > 30) {
+      res.status(400).json({ error: 'Section is required.' });
+      return;
+    }
+
+    if (
+      store.students.some((s) => s.cmsId.toLowerCase() === cmsId.toLowerCase()) ||
+      isEmailTakenAnywhere(email)
+    ) {
+      res.status(409).json({
+        error: 'A student with this CMS ID or @iba-suk.edu.pk email is already registered.',
+      });
+      return;
+    }
+
+    const student: StoredStudent = {
+      id: `stu_${crypto.randomBytes(6).toString('hex')}`,
+      cmsId,
+      name,
+      email,
+      username: '',
+      semester,
+      enrollmentYear,
+      section,
+      passwordHash: '',
+      accountActivated: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.students.push(student);
+    persistStore();
+    res.status(201).json({ student: toPublicStudent(student) });
+  });
 
   app.patch('/api/admin/students/:id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.id || '').trim();
@@ -2588,7 +1901,11 @@ async function startServer(): Promise<void> {
       .filter((a) => a.teacherId === teacherId)
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
       .map(toPublicAssignment);
-    res.json({ assignments: list });
+    res.json({ assignments: list, sections: store.sections });
+  });
+
+  app.get('/api/teacher/sections', requireTeacher, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ sections: store.sections });
   });
 
   app.get('/api/teacher/analytics', requireTeacher, (req: AuthenticatedRequest, res: Response) => {
@@ -2665,6 +1982,13 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const requestedSection = typeof body.section === 'string' ? body.section.trim() : '';
+    if (requestedSection.length > 30) {
+      res.status(400).json({ error: 'Section must be 30 characters or less.' });
+      return;
+    }
+    const chosenSection = requestedSection || assignment.section;
+
     const anchorLat = typeof body.anchorLat === 'number' ? body.anchorLat : Number.NaN;
     const anchorLng = typeof body.anchorLng === 'number' ? body.anchorLng : Number.NaN;
     const rawAccuracy = body.anchorAccuracyMeters;
@@ -2701,7 +2025,7 @@ async function startServer(): Promise<void> {
       ...(rotatingQr ? { rot: DEFAULT_ROTATION_SECONDS, slot } : {}),
     });
 
-    const className = `${assignment.courseCode} — ${assignment.courseTitle} (${assignment.semester} · ${assignment.section})`;
+    const className = `${assignment.courseCode} — ${assignment.courseTitle} (${assignment.semester} · ${chosenSection})`;
 
     const newSession: StoredSession = {
       id,
@@ -2709,7 +2033,7 @@ async function startServer(): Promise<void> {
       courseCode: assignment.courseCode,
       courseTitle: assignment.courseTitle,
       semester: assignment.semester,
-      section: assignment.section,
+      section: chosenSection,
       className,
       teacherId: teacher.id,
       teacherName: teacher.name,
@@ -2751,11 +2075,13 @@ async function startServer(): Promise<void> {
       .filter((r) => r.sessionId === session.id)
       .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
+    const isAllSections = session.section.trim().toLowerCase() === 'all sections';
     const sectionStudents = store.students
       .filter(
         (st) =>
           st.semester.trim().toLowerCase() === session.semester.trim().toLowerCase() &&
-          st.section.trim().toLowerCase() === session.section.trim().toLowerCase()
+          (isAllSections ||
+            st.section.trim().toLowerCase() === session.section.trim().toLowerCase())
       )
       .map(toPublicStudent);
 
@@ -2997,11 +2323,13 @@ async function startServer(): Promise<void> {
       studentLng
     );
 
+    const sessionIsAllSections = session.section.trim().toLowerCase() === 'all sections';
     if (
       session.semester &&
       session.section &&
       (student.semester.trim().toLowerCase() !== session.semester.trim().toLowerCase() ||
-        student.section.trim().toLowerCase() !== session.section.trim().toLowerCase())
+        (!sessionIsAllSections &&
+          student.section.trim().toLowerCase() !== session.section.trim().toLowerCase()))
     ) {
       const wrongSecRec: StoredRecord = {
         id: `rec_${crypto.randomBytes(6).toString('hex')}`,
