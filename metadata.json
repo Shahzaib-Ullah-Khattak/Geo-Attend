@@ -1,0 +1,6 @@
+{
+  "name": "GeoAttend",
+  "description": "50-meter geofenced QR code student attendance system with cryptographic validation and live distance verification.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
